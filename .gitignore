@@ -1,0 +1,5 @@
+# Secret keys and build output never belong here
+*.key
+*secret*
+/in/
+/out/

@@ -1,0 +1,140 @@
+# Publishes a new Clash of Bots release in the package repository.
+# It asks once an hour. "Run workflow" on the Actions page does it at once.
+name: Update
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [public/**, .github/workflows/update.yml]
+permissions:
+  contents: read
+concurrency:
+  group: update
+env:
+  APP: Clash-Tools/Clash-of-Bots
+  # Older packages ask for libraries by names that openSUSE does not have.
+  FIRST_VERSION: 0.6.11
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      new: ${{ steps.check.outputs.new }}
+    steps:
+      - name: Look for a new stable release
+        id: check
+        run: |
+          tag=$(gh api "repos/$APP/releases/latest" --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::strange tag: $tag"; exit 1; }
+          published=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft | not) | .tag_name')
+          new=false
+          if grep -qxF "$tag" <<< "$published"; then
+            echo "$tag is published already"
+          elif [ "$(printf '%s\n' "$FIRST_VERSION" "${tag#v}" | sort -V | head -n 1)" != "$FIRST_VERSION" ]; then
+            echo "$tag is older than $FIRST_VERSION, the first version for this repository"
+          else
+            new=true
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+      - name: Keep the schedule on
+        # GitHub turns a schedule off after 60 days without a commit. This call starts the 60 days again.
+        run: gh api --method PUT "repos/$GH_REPO/actions/workflows/update.yml/enable"
+
+  release:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends apt-utils createrepo-c rpm
+      - name: Download the packages and check them
+        run: |
+          mkdir in
+          gh release download "$TAG" --repo "$APP" --dir in --pattern '*.rpm*' --pattern '*.deb*'
+          cd in
+          sha256sum --check --strict ./*.rpm.sha256 ./*.deb.sha256
+      - name: Build and sign the repository
+        run: |
+          [ -s public/clash-of-bots.asc ] && [ -n "$SIGNING_KEY" ] || { echo "::error::no signing key, see README.md"; exit 1; }
+          scripts/build-repo.sh in out "$TAG"
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      - name: Install it on clean systems
+        run: scripts/test-staged.sh out "${TAG#v}"
+      - name: Publish the release
+        run: |
+          tar -C out/pages/rpm -czf out/release/rpm-lists.tar.gz repodata
+          gh release create "$TAG" out/release/* --target "$GITHUB_SHA" --title "Clash of Bots ${TAG#v}" \
+            --notes "Packages for the rpm and apt repositories. What is new: https://github.com/$APP/releases/tag/$TAG"
+
+  pages:
+    needs: [check, release]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.release.result != 'failure' && (needs.check.outputs.new == 'true' || github.event_name != 'schedule') }}
+    runs-on: ubuntu-24.04
+    environment: github-pages
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Add the rpm lists of the newest release
+        run: |
+          # The release job signed them. The key is not used here.
+          tag=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft | not) | .tag_name' | sort -V | tail -n 1)
+          if [ -n "$tag" ]; then
+            gh release download "$tag" --pattern rpm-lists.tar.gz --dir "$RUNNER_TEMP"
+            mkdir public/rpm
+            tar -C public/rpm -xzf "$RUNNER_TEMP/rpm-lists.tar.gz"
+          fi
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: public
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  install:
+    name: Install as a user would
+    needs: [check, pages]
+    if: ${{ !cancelled() && needs.pages.result == 'success' && needs.check.outputs.new == 'true' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [registry.opensuse.org/opensuse/tumbleweed, fedora, "ubuntu:24.04", "debian:stable-slim"]
+    env:
+      IMAGE: ${{ matrix.image }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install from the published repository
+        run: |
+          # GitHub Pages can serve the old lists for some minutes.
+          for _ in 1 2 3 4 5; do
+            docker run --rm -v "$PWD/scripts:/scripts:ro" "$IMAGE" sh /scripts/try-install.sh "${TAG#v}" && exit
+            sleep 120
+          done
+          exit 1

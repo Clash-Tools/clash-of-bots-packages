@@ -1,0 +1,5 @@
+Types: deb
+URIs: https://github.com/Clash-Tools/clash-of-bots-packages/releases/latest/download/
+Suites: ./
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/clash-of-bots.asc
