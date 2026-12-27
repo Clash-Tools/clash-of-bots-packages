@@ -55,4 +55,6 @@ The packages are signed with a GPG key that is used for nothing else. The secret
 `SIGNING_KEY` of the environment `release`. The public half is `public/clash-of-bots.asc`. The workflow stops
 if they do not belong together.
 
+`scripts/new-key.sh` made the key. It keeps the secret half in `~/.local/share/clash-of-bots-signing`.
+
 Keep a backup of the secret key. With a new key, every user has to add the repository again.
