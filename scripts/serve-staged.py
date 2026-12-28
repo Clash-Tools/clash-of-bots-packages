@@ -1,7 +1,7 @@
 """Serves a repository that is not published yet, with the redirects GitHub uses.
 
 /pages/... is GitHub Pages. /gh/latest/download/FILE and /gh/download/TAG/FILE are the GitHub releases.
-Usage: serve-staged.py DIR    DIR holds pages/ and release/
+Usage: serve-staged.py DIR    DIR holds pages/, release/ and for a beta apt-beta/
 """
 
 import http.server
@@ -18,7 +18,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/gh/"):
             self.send_response(302)
-            self.send_header("Location", "/release/" + self.path.rsplit("/", 1)[-1])
+            folder, name = self.path.split("/")[-2:]
+            self.send_header("Location", f"/{'apt-beta' if folder == 'apt-beta' else 'release'}/{name}")
             self.send_header("Content-Length", "0")
             self.end_headers()
         else:

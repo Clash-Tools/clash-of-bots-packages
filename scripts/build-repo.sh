@@ -2,8 +2,10 @@
 # Signs the packages in IN and writes a signed rpm and apt repository.
 # Usage: SIGNING_KEY="$(gpg --armor --export-secret-keys ...)" build-repo.sh IN OUT TAG
 #
-# OUT/release  files for the GitHub release: the packages and the apt lists (a flat repository,
-#              read through .../releases/latest/download)
+# OUT/release  files for the GitHub release: the packages, and for a stable version the apt lists (a flat
+#              repository, read through .../releases/latest/download)
+# OUT/apt-beta the apt lists of a beta. "latest" is always stable, so they go to the release "apt-beta",
+#              which is overwritten by every beta, and name the packages TAG/FILE.
 # OUT/pages    files for GitHub Pages: the rpm lists. They name the packages TAG/FILE, which exists below
 #              .../releases/download, the second server in clash-of-bots.repo.
 # The packages are too big for GitHub Pages, so only the lists go there.
@@ -46,13 +48,21 @@ gpg --verify "$out/pages/rpm/repodata/repomd.xml.asc" "$out/pages/rpm/repodata/r
 
 # apt: the signature is on the list, which holds the checksum of every package
 cd "$out/release"
-apt-ftparchive packages . > Packages
+suite=stable
+if [[ $tag == *-* ]]; then
+    suite=beta
+    mkdir "../apt-beta"
+    apt-ftparchive packages . | sed "s#^Filename: \./#Filename: $tag/#" > ../apt-beta/Packages
+    cd ../apt-beta
+else
+    apt-ftparchive packages . > Packages
+fi
 gzip -9nk Packages
 lists=$(mktemp -d)
 cp Packages Packages.gz "$lists/"
 apt-ftparchive -o APT::FTPArchive::Release::Origin="Clash Tools" \
     -o APT::FTPArchive::Release::Label="Clash of Bots" \
-    -o APT::FTPArchive::Release::Suite=stable \
+    -o APT::FTPArchive::Release::Suite=$suite \
     -o APT::FTPArchive::Release::Architectures=amd64 release "$lists" > Release
 rm -r "$lists"
 gpg --batch --yes --local-user "$key" --clearsign --output InRelease Release

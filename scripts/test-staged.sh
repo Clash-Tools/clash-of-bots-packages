@@ -15,12 +15,14 @@ cleanup() {
 trap cleanup EXIT
 
 # The published settings, with the addresses of the test server
-for f in clash-of-bots.repo clash-of-bots.sources; do
+for f in clash-of-bots{,-beta}.{repo,sources}; do
     sed -e 's#https://clash-tools.github.io/clash-of-bots-packages#http://server:8000/pages#' \
         -e 's#https://github.com/Clash-Tools/clash-of-bots-packages/releases/#http://server:8000/gh/#' \
         "$root/public/$f" > "$out/pages/$f"
 done
 cp "$public_key" "$out/pages/clash-of-bots.asc"
+
+[ ! -d "$out/apt-beta" ] || mv "$out/pages/rpm" "$out/pages/rpm-beta"
 
 docker network create "$name" >/dev/null
 docker run -d --name "$name-server" --network "$name" --network-alias server \
@@ -46,5 +48,6 @@ for pid in "${!jobs[@]}"; do
         tail -n 30 "${jobs[$pid]}"
     fi
 done
+[ ! -d "$out/apt-beta" ] || mv "$out/pages/rpm-beta" "$out/pages/rpm"
 rm -r "$logs"
 exit "$failed"

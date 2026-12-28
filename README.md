@@ -34,9 +34,39 @@ sudo apt install clash-of-bots
 
 zypper and dnf ask you to trust the signing key the first time.
 
+## Beta versions
+
+Betas get new features first and can have more bugs. To get them, add the beta repository **as well as** the
+one above. You then always have the newest version, beta or stable.
+
+openSUSE Tumbleweed:
+
+```bash
+sudo zypper addrepo --refresh https://clash-tools.github.io/clash-of-bots-packages/clash-of-bots-beta.repo
+sudo zypper update clash-of-bots
+```
+
+Fedora:
+
+```bash
+sudo dnf config-manager addrepo --from-repofile=https://clash-tools.github.io/clash-of-bots-packages/clash-of-bots-beta.repo
+sudo dnf upgrade --refresh clash-of-bots
+```
+
+Debian and Ubuntu:
+
+```bash
+sudo curl -fsSL https://clash-tools.github.io/clash-of-bots-packages/clash-of-bots-beta.sources -o /etc/apt/sources.list.d/clash-of-bots-beta.sources
+sudo apt update
+sudo apt install clash-of-bots
+```
+
+To leave, remove the beta repository. The next stable version replaces the beta.
+
 ## How it works
 
-`.github/workflows/update.yml` looks for a new stable release of the app once an hour. When there is one, it
+`.github/workflows/update.yml` looks for a new stable or beta release of the app once an hour. When there is
+one, it
 
 1. downloads the rpm and the deb and compares their checksums,
 2. signs the packages and the lists,
@@ -46,7 +76,8 @@ zypper and dnf ask you to trust the signing key the first time.
 
 To publish without waiting, start **Update** on the Actions page.
 
-The packages are in the releases because they are too big for GitHub Pages. Do not delete old releases: a
+The packages are in the releases because they are too big for GitHub Pages. Do not delete old releases, or the
+release `apt-beta`: a
 computer with an old list still downloads from them.
 
 ## Signing key

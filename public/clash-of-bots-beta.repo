@@ -1,0 +1,8 @@
+[clash-of-bots-beta]
+name=Clash of Bots (beta)
+baseurl=https://clash-tools.github.io/clash-of-bots-packages/rpm-beta
+        https://github.com/Clash-Tools/clash-of-bots-packages/releases/download
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://clash-tools.github.io/clash-of-bots-packages/clash-of-bots.asc
