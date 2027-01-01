@@ -1,10 +1,13 @@
-# Publishes new Clash of Bots releases, stable and beta, in the package repositories.
-# It asks once an hour. "Run workflow" on the Actions page does it at once.
+# Publishes one Clash of Bots release: signs the packages, tests them on clean systems, updates the rpm and
+# apt repositories and makes the release public. scripts/publish.py of the app puts the files in a draft
+# release here and starts this workflow. The app's own repository is private and never read from here.
 name: Update
 on:
-  schedule:
-    - cron: "17 * * * *"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft release to publish, like v0.7.0. Empty = only update GitHub Pages.
+        default: ""
   push:
     branches: [main]
     paths: [public/**, .github/workflows/update.yml]
@@ -13,65 +16,25 @@ permissions:
 concurrency:
   group: update
 env:
-  APP: Clash-Tools/Clash-of-Bots
-  # Older packages ask for libraries by names that openSUSE does not have.
-  FIRST_VERSION: 0.6.11
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
+  TAG: ${{ inputs.tag }}
 
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: write
-    outputs:
-      new: ${{ steps.check.outputs.new }}
-    steps:
-      - name: Look for new stable and beta releases
-        id: check
-        run: |
-          # 0.7.0~beta.1 sorts before 0.7.0
-          newest() { sed 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/'; }
-          older() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | newest)" = "$2" ]; }
-          stable=$(gh api "repos/$APP/releases/latest" --jq .tag_name)
-          [[ $stable =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::strange tag: $stable"; exit 1; }
-          # Alphas are left out
-          beta=$(gh api "repos/$APP/releases?per_page=100" --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name' |
-            { grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+' || true; } | newest)
-          if [ -n "$beta" ] && older "$beta" "$stable"; then beta=; fi
-          published=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft | not) | .tag_name')
-          new=()
-          for tag in $stable $beta; do
-            if grep -qxF "$tag" <<< "$published"; then
-              echo "$tag is published already"
-            elif older "$tag" "v$FIRST_VERSION"; then
-              echo "$tag is older than $FIRST_VERSION, the first version for this repository"
-            else
-              echo "$tag is new"
-              new+=("$tag")
-            fi
-          done
-          echo "new=$(jq -nc '$ARGS.positional' --args "${new[@]}")" >> "$GITHUB_OUTPUT"
-      - name: Keep the schedule on
-        # GitHub turns a schedule off after 60 days without a commit. This call starts the 60 days again.
-        run: gh api --method PUT "repos/$GH_REPO/actions/workflows/update.yml/enable"
-
   release:
-    needs: check
-    if: needs.check.outputs.new != '[]'
+    if: inputs.tag != ''
     runs-on: ubuntu-24.04
     environment: release
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        tag: ${{ fromJSON(needs.check.outputs.new) }}
     permissions:
       contents: write
-    env:
-      TAG: ${{ matrix.tag }}
     steps:
+      - name: Check the tag and the draft
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a stable version: $TAG"; exit 1; }
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$TAG is public already"; exit 1; }
+          # "latest" is what apt users get: never go back to an older version.
+          old=$(gh release view --json tagName --jq .tagName)
+          [ "$(printf '%s\n' "$old" "$TAG" | sort -V | tail -n 1)" = "$TAG" ] || { echo "::error::$old is newer"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -82,9 +45,11 @@ jobs:
       - name: Download the packages and check them
         run: |
           mkdir in
-          gh release download "$TAG" --repo "$APP" --dir in --pattern '*.rpm*' --pattern '*.deb*'
+          gh release download "$TAG" --dir in --pattern 'ClashOfBots-*'
           cd in
-          sha256sum --check --strict ./*.rpm.sha256 ./*.deb.sha256
+          for end in win64.zip x86_64.AppImage x86_64.deb x86_64.rpm; do
+            sha256sum --check --strict "ClashOfBots-${TAG#v}-$end.sha256"
+          done
       - name: Build and sign the repository
         run: |
           [ -s public/clash-of-bots.asc ] && [ -n "$SIGNING_KEY" ] || { echo "::error::no signing key, see README.md"; exit 1; }
@@ -96,23 +61,12 @@ jobs:
       - name: Publish the release
         run: |
           tar -C out/pages/rpm -czf out/release/rpm-lists.tar.gz repodata
-          # "latest" must stay stable: apt reads its lists from there.
-          flags=(--latest)
-          [ ! -d out/apt-beta ] || flags=(--prerelease --latest=false)
-          gh release create "$TAG" out/release/* --target "$GITHUB_SHA" --title "Clash of Bots ${TAG#v}" "${flags[@]}" \
-            --notes "Packages for the rpm and apt repositories. What is new: https://github.com/$APP/releases/tag/$TAG"
-          if [ -d out/apt-beta ]; then
-            gh release view apt-beta >/dev/null 2>&1 ||
-              gh release create apt-beta --target "$GITHUB_SHA" --prerelease --latest=false --title "Lists for apt (beta)" \
-                --notes "Read by apt. Every beta overwrites these files. The packages are in the other releases."
-            cd out/apt-beta
-            gh release upload apt-beta --clobber Packages Packages.gz Release Release.gpg
-            gh release upload apt-beta --clobber InRelease
-          fi
+          gh release upload "$TAG" --clobber out/release/*
+          gh release edit "$TAG" --draft=false --latest --target "$GITHUB_SHA"
 
   pages:
-    needs: [check, release]
-    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.check.outputs.new != '[]' || github.event_name != 'schedule') }}
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.tag == '') }}
     runs-on: ubuntu-24.04
     environment: github-pages
     permissions:
@@ -123,19 +77,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Add the rpm lists of the newest releases
+      - name: Add the rpm lists of the newest release
         run: |
           # The release job signed them. The key is not used here.
-          tags=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft | not) | .tag_name' | sed 's/-/~/' | sort -V)
-          add() {
-            gh release download "$1" --pattern rpm-lists.tar.gz --dir "$RUNNER_TEMP/$2"
-            mkdir "public/$2"
-            tar -C "public/$2" -xzf "$RUNNER_TEMP/$2/rpm-lists.tar.gz"
-          }
-          stable=$(grep -E '^v[0-9.]+$' <<< "$tags" | tail -n 1 || true)
-          beta=$(grep -E '^v[0-9.]+~' <<< "$tags" | tail -n 1 | sed 's/~/-/' || true)
-          if [ -n "$stable" ]; then add "$stable" rpm; fi
-          if [ -n "$beta" ]; then add "$beta" rpm-beta; else rm public/clash-of-bots-beta.*; fi
+          tag=$(gh release view --json tagName --jq .tagName)
+          gh release download "$tag" --pattern rpm-lists.tar.gz --dir "$RUNNER_TEMP"
+          mkdir public/rpm
+          tar -C public/rpm -xzf "$RUNNER_TEMP/rpm-lists.tar.gz"
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
@@ -144,17 +92,15 @@ jobs:
 
   install:
     name: Install as a user would
-    needs: [check, pages]
-    if: ${{ !cancelled() && needs.pages.result == 'success' && needs.check.outputs.new != '[]' }}
+    needs: pages
+    if: ${{ !cancelled() && needs.pages.result == 'success' && inputs.tag != '' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        tag: ${{ fromJSON(needs.check.outputs.new) }}
         image: [registry.opensuse.org/opensuse/tumbleweed, fedora, "ubuntu:24.04", "debian:stable-slim"]
     env:
       IMAGE: ${{ matrix.image }}
-      TAG: ${{ matrix.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
